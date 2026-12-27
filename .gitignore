@@ -1,0 +1,28 @@
+# 系统文件
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# IDE / 编辑器
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# 日志与临时文件
+*.log
+*.tmp
+*.bak
+
+# 依赖与构建产物（当前项目用不到，但防止以后加进来）
+node_modules/
+dist/
+build/
+.venv/
+venv/
+__pycache__/
+
+# 环境变量与密钥
+.env
+.env.*
+*.pem
