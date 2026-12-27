@@ -1,0 +1,567 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, orientation=landscape">
+<title> 无尽地牢</title>
+<style>
+  html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background-color: #16161a; }
+  #game { display: block; width: 100%; height: 100%; }
+  @media screen and (orientation: portrait) {
+    #game {
+      position: absolute; top: 50%; left: 50%;
+      width: 100vh; height: 100vw;
+      transform: translate(-50%, -50%) rotate(90deg);
+    }
+    .hint { display: none; }
+  }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<div class="hint">W / A / S / D 移动 · 鼠标长按射击 · X 近战挥砍（可击碎弹幕）· 左Shift 翻滚（无敌）· ESC 暂停 / 继续</div>
+ 
+<script>
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const hintEl = document.querySelector('.hint');
+ 
+// ---- 参数 ----
+const MW = 2400, MH = 2400;
+const SIZE = 50; let SPEED = 320;
+let BULLET_R = 5; const BULLET_SPEED = 620;
+const ENEMY_SIZE = 40;
+const ENEMY_SPEED = 80;
+const RED_SPEED = 200;
+const BLUE_SPEED = 70;
+const RANGE_LO = 240, RANGE_HI = 340;
+const EB_R = 7, EB_SPEED = 150;
+const PURP_SPEED = 55;
+const HOOK_SPEED = 520, HOOK_BACK = 720;
+const HOOK_MAX = 480, HOOK_R = 12;
+const HOOK_ERR = 180, HOOK_CD = 2.6;
+const PULL_SPEED = 900;
+const WALL = 30;
+const UNLOCK_R = 30, UNLOCK_B = 60, UNLOCK_P = 90, UNLOCK_O = 120;
+const INT_R = 5, INT_B = 5, INT_P = 8, INT_O = 8;
+const UNLOCK_S = 300, INT_S = 10;
+const DIFF_SPAWN_STEP = 120, DIFF_HP_STEP = 90;
+const MIN_SPAWN_G = 0.3, MIN_SPAWN_OTH = 1.5, MIN_SPAWN_O = 2.0, MIN_SPAWN_S = 3.0;
+let MAX_HP = 100, BULLET_DMG = 1, SHOOT_CD = 0.25, XP_MULT = 1;
+const CONTACT_DMG = 10, EB_DMG = 12, INV_TIME = 0.8;
+let MELEE_DMG = 3;
+const MELEE_CD = 0.5, MELEE_RANGE = 80, MELEE_ARC = Math.PI / 2, MELEE_KNOCK = 25, MELEE_FX = 0.15;
+const EHP = { g: 1, r: 2, b: 2, p: 3, o: 3, s: 2, buf: 4 };
+const ROLL_DIST = 120, ROLL_TIME = 0.3, ROLL_CD = 1.5, ROLL_SPEED = ROLL_DIST / ROLL_TIME;
+let CRIT_RATE = 5, CRIT_DMG = 200;
+const CRIT_MAX_RATE = 100, CRIT_FX_TIME = 0.7;
+function xpNeeded(lv) {
+  if (lv <= 1) return 30;
+  if (lv === 2) return 50;
+  return 80 + (lv - 3) * 20;
+}
+const EXP = { g: 2, r: 4, b: 5, p: 5, o: 5, s: 8, buf: 10 };
+
+const DROP_CHANCE = 0.05, DROP_LIFE = 10, DROP_SIZE = 18;
+const POTION_HEAL = 20, GEM_XP = 25, SHIELD_TIME = 3;
+const DROP_KINDS = ['potion', 'gem', 'shield'];
+const DROP_COLOR = { potion: '#ff4d5e', gem: '#ffd23f', shield: '#4da3ff' };
+const drops = [];
+
+const BOSS_EVERY = 180, BOSS_SIZE = ENEMY_SIZE * 2, BOSS_HP = 50, BOSS_SPEED = 45;
+const BOSS_FIRE_CD = 2, BOSS_RING_N = 8, BOSS_EB_SPEED = 190, BOSS_EB_R = 9;
+const BOSS_EB_COLOR = '#c9a7ff', BOSS_XP = 100, BOSS_DROPS = 5, BOSS_ALERT = 2.5;
+
+const BOSS_TP_CD = 10, BOSS_LASER_CD = 5, LASER_WARN = 1, LASER_DUR = 3;
+const LASER_W = 40, LASER_DMG = 25, LASER_LEN = 2400;
+const BOSS_RING_N_PL = 16, BOSS_HEAL_CD = 10, BOSS_HEAL_AMT = 10;
+const BOSS_HASTE_MULT = 1.5, BOSS_SUMMON_CD = 6;
+const BOSS_MECHS = [
+  { key: 'teleport', label: '强制传送' },
+  { key: 'laser',    label: '激光束' },
+  { key: 'ringplus', label: '环形弹幕加强' },
+  { key: 'heal',     label: '回血' },
+  { key: 'haste',    label: '加速' },
+  { key: 'summon',   label: '召唤小怪' },
+];
+const BOSS_MECH_LABEL = {};
+BOSS_MECHS.forEach(m => { BOSS_MECH_LABEL[m.key] = m.label; });
+
+const POISON_SPEED = 65, POISON_NEAR = 2000, POISON_DROP_CD = 0.5;
+const POISON_SIZE = 46, POISON_LIFE = 8, POISON_DPS = 3, POISON_MAX = 60;
+const poisons = [];
+
+const SUMMON_CD = 3, SUMMON_R_LO = 50, SUMMON_R_HI = 90, SUMMON_FX = 0.35;
+const summonFx = [];
+
+const UNLOCK_BUF = 180, INT_BUF = 14, MIN_SPAWN_BUF = 5;
+const BUFF_RANGE = 200, BUFF_ATK_MULT = 1.5, BUFF_HP_MULT = 1.5;
+
+let W, H;
+const cam = { x: 0, y: 0 };
+const bg = document.createElement('canvas');
+const isMobile = 'ontouchstart' in window;
+
+let moveStick = { active: false, id: null, startX: 0, startY: 0, dx: 0, dy: 0 };
+let aimStick = { active: false, id: null, startX: 0, startY: 0, dx: 0, dy: 0 };
+const uiLeft = { x: 100, y: 0, r: 60 }; 
+const uiRight = { x: 0, y: 0, r: 60 };
+const uiRight2 = { x: 0, y: 0, r: 40 };
+const uiRight3 = { x: 0, y: 0, r: 40 };
+
+function resize() { 
+  const isPortrait = window.innerHeight > window.innerWidth;
+  if (isMobile && isPortrait) {
+    W = canvas.width = innerHeight;
+    H = canvas.height = innerWidth;
+  } else {
+    W = canvas.width = innerWidth; 
+    H = canvas.height = innerHeight; 
+  }
+}
+addEventListener('resize', resize);
+resize();
+
+function drawRoom() {
+  bg.width = MW; bg.height = MH;
+  const g = bg.getContext('2d');
+  const iw = MW - WALL * 2, ih = MH - WALL * 2;
+  g.fillStyle = '#1d1d22';
+  g.fillRect(WALL, WALL, iw, ih);
+  const T = 56;
+  for (let ty = WALL; ty < WALL + ih; ty += T)
+    for (let tx = WALL; tx < WALL + iw; tx += T) {
+      const w = Math.min(T - 2, WALL + iw - tx - 1);
+      const h = Math.min(T - 2, WALL + ih - ty - 1);
+      if (w <= 0 || h <= 0) continue;
+      const v = (Math.random() * 12 - 6) | 0;
+      g.fillStyle = `rgb(${40 + v},${40 + v},${45 + v})`;
+      g.fillRect(tx + 1, ty + 1, w, h);
+    }
+  const vg = g.createRadialGradient(MW / 2, MH / 2, Math.min(MW, MH) * .3, MW / 2, MH / 2, Math.max(MW, MH) * .72);
+  vg.addColorStop(0, 'rgba(0,0,0,0)');
+  vg.addColorStop(1, 'rgba(0,0,0,.35)');
+  g.fillStyle = vg;
+  g.fillRect(WALL, WALL, iw, ih);
+  g.fillStyle = '#131317';
+  g.fillRect(0, 0, MW, WALL);
+  g.fillRect(0, MH - WALL, MW, WALL);
+  g.fillRect(0, WALL, WALL, ih);
+  g.fillRect(MW - WALL, WALL, WALL, ih);
+  const BW = 46, BH = 14, GAP = 2;
+  function brick(x, y, w, h) {
+    const v = (Math.random() * 16 - 8) | 0;
+    g.fillStyle = `rgb(${63 + v},${63 + v},${71 + v})`;
+    g.fillRect(x, y, w, h);
+    g.fillStyle = 'rgba(255,255,255,.05)';
+    g.fillRect(x, y, w, 1);
+  }
+  function band(x, y, w, h, vertical) {
+    g.save(); g.beginPath(); g.rect(x, y, w, h); g.clip();
+    if (!vertical) {
+      for (let row = 0; row * (BH + GAP) < h; row++) {
+        const by = y + row * (BH + GAP);
+        const off = (row % 2) * (BW + GAP) / 2;
+        for (let bx = x - off; bx < x + w; bx += BW + GAP) brick(bx, by, BW, BH);
+      }
+    } else {
+      for (let col = 0; col * (BH + GAP) < w; col++) {
+        const bx = x + col * (BH + GAP);
+        const off = (col % 2) * (BW + GAP) / 2;
+        for (let by = y - off; by < y + h; by += BW + GAP) brick(bx, by, BH, BW);
+      }
+    }
+    g.restore();
+  }
+  band(0, 0, MW, WALL, false);
+  band(0, MH - WALL, MW, WALL, false);
+  band(0, WALL, WALL, ih, true);
+  band(MW - WALL, WALL, WALL, ih, true);
+  const S = 18; let sh;
+  sh = g.createLinearGradient(0, WALL, 0, WALL + S); sh.addColorStop(0, 'rgba(0,0,0,.45)'); sh.addColorStop(1, 'rgba(0,0,0,0)'); g.fillStyle = sh; g.fillRect(WALL, WALL, iw, S);
+  sh = g.createLinearGradient(0, MH - WALL, 0, MH - WALL - S); sh.addColorStop(0, 'rgba(0,0,0,.45)'); sh.addColorStop(1, 'rgba(0,0,0,0)'); g.fillStyle = sh; g.fillRect(WALL, MH - WALL - S, iw, S);
+  sh = g.createLinearGradient(WALL, 0, WALL + S, 0); sh.addColorStop(0, 'rgba(0,0,0,.45)'); sh.addColorStop(1, 'rgba(0,0,0,0)'); g.fillStyle = sh; g.fillRect(WALL, WALL, S, ih);
+  sh = g.createLinearGradient(MW - WALL, 0, MW - WALL - S, 0); sh.addColorStop(0, 'rgba(0,0,0,.45)'); sh.addColorStop(1, 'rgba(0,0,0,0)'); g.fillStyle = sh; g.fillRect(MW - WALL - S, WALL, S, ih);
+  g.strokeStyle = 'rgba(0,0,0,.55)'; g.lineWidth = 2; g.strokeRect(WALL - 1, WALL - 1, iw + 2, ih + 2);
+}
+drawRoom();
+
+const player = { x: (MW - SIZE) / 2, y: (MH - SIZE) / 2 };
+let gameOver = false, time = 0, puller = null, hp = MAX_HP;
+let inv = 0, shield = 0, poisonTick = 0, onPoison = false;
+let xp = 0, level = 1, meleeCd = 0, meleeFx = null, shootCd = 0;
+let currentUpgrades = [];
+let bossTimer = 0, bossAlert = 0, bossCount = 0, bossCycleUsed = [];
+const teleportFx = [];
+let eid = 0;
+let rolling = false, rollT = 0, rollCd = 0, rollDX = 1, rollDY = 0;
+let regenT = 0, regenShield = 0, slowT = 0, slowLeft = 0;
+let inMenu = true, menuBtnRect = null, paused = false;
+
+function spawnLevel() { return Math.floor(time / DIFF_SPAWN_STEP); }
+function hpLevel()    { return Math.floor(time / DIFF_HP_STEP); }
+function scaledInterval(base, minV) { return Math.max(minV, base - spawnLevel()); }
+
+let audioCtx = null, noiseBuf = null;
+function ensureAudio() {
+  if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  if (audioCtx.state === 'suspended') audioCtx.resume();
+}
+// 音效函数已简化以防超出字数，逻辑与之前一致
+function playShoot() { if (!audioCtx) return; const t = audioCtx.currentTime; const osc = audioCtx.createOscillator(), gain = audioCtx.createGain(); osc.type = 'square'; osc.frequency.setValueAtTime(950, t); osc.frequency.exponentialRampToValueAtTime(520, t + 0.07); gain.gain.setValueAtTime(0.10, t); gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.09); osc.connect(gain).connect(audioCtx.destination); osc.start(t); osc.stop(t + 0.1); }
+function playExplosion() { if (!audioCtx) return; const t = audioCtx.currentTime; if (!noiseBuf) { const n = Math.floor(audioCtx.sampleRate * 0.4); noiseBuf = audioCtx.createBuffer(1, n, audioCtx.sampleRate); const d = noiseBuf.getChannelData(0); for (let i = 0; i < n; i++) d[i] = Math.random() * 2 - 1; } const src = audioCtx.createBufferSource(); src.buffer = noiseBuf; src.playbackRate.value = 0.85 + Math.random() * 0.3; const filter = audioCtx.createBiquadFilter(); filter.type = 'lowpass'; filter.frequency.setValueAtTime(1000, t); filter.frequency.exponentialRampToValueAtTime(100, t + 0.3); const gain = audioCtx.createGain(); gain.gain.setValueAtTime(0.30, t); gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.32); src.connect(filter).connect(gain).connect(audioCtx.destination); src.start(t); src.stop(t + 0.35); const osc = audioCtx.createOscillator(), og = audioCtx.createGain(); osc.type = 'sine'; osc.frequency.setValueAtTime(130, t); osc.frequency.exponentialRampToValueAtTime(40, t + 0.25); og.gain.setValueAtTime(0.25, t); og.gain.exponentialRampToValueAtTime(0.0001, t + 0.28); osc.connect(og).connect(audioCtx.destination); osc.start(t); osc.stop(t + 0.3); }
+function playLevelUp() { if (!audioCtx) return; const t0 = audioCtx.currentTime; [523.25, 659.25, 783.99, 1046.5].forEach((f, i) => { const t = t0 + i * 0.09; const osc = audioCtx.createOscillator(), gain = audioCtx.createGain(); osc.type = 'triangle'; osc.frequency.setValueAtTime(f, t); gain.gain.setValueAtTime(0.0001, t); gain.gain.exponentialRampToValueAtTime(0.16, t + 0.02); gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.35); osc.connect(gain).connect(audioCtx.destination); osc.start(t); osc.stop(t + 0.4); }); }
+function playPickup() { if (!audioCtx) return; const t = audioCtx.currentTime; const osc = audioCtx.createOscillator(), gain = audioCtx.createGain(); osc.type = 'sine'; osc.frequency.setValueAtTime(880, t); osc.frequency.exponentialRampToValueAtTime(1320, t + 0.08); gain.gain.setValueAtTime(0.12, t); gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.18); osc.connect(gain).connect(audioCtx.destination); osc.start(t); osc.stop(t + 0.2); }
+function playHeal() { if (!audioCtx) return; const t = audioCtx.currentTime; const osc = audioCtx.createOscillator(), gain = audioCtx.createGain(); osc.type = 'sine'; osc.frequency.setValueAtTime(660, t); osc.frequency.exponentialRampToValueAtTime(990, t + 0.08); gain.gain.setValueAtTime(0.10, t); gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.16); osc.connect(gain).connect(audioCtx.destination); osc.start(t); osc.stop(t + 0.18); }
+function playCrit() { if (!audioCtx) return; const t = audioCtx.currentTime; const osc = audioCtx.createOscillator(), gain = audioCtx.createGain(); osc.type = 'square'; osc.frequency.setValueAtTime(1500, t); osc.frequency.exponentialRampToValueAtTime(2400, t + 0.05); gain.gain.setValueAtTime(0.09, t); gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.09); osc.connect(gain).connect(audioCtx.destination); osc.start(t); osc.stop(t + 0.1); }
+function playParry() { if (!audioCtx) return; const t = audioCtx.currentTime; const osc = audioCtx.createOscillator(), gain = audioCtx.createGain(); osc.type = 'triangle'; osc.frequency.setValueAtTime(1250, t); osc.frequency.exponentialRampToValueAtTime(700, t + 0.09); gain.gain.setValueAtTime(0.14, t); gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.12); osc.connect(gain).connect(audioCtx.destination); osc.start(t); osc.stop(t + 0.14); }
+function playRoll() { if (!audioCtx) return; const t = audioCtx.currentTime; if (!noiseBuf) { const n = Math.floor(audioCtx.sampleRate * 0.4); noiseBuf = audioCtx.createBuffer(1, n, audioCtx.sampleRate); const d = noiseBuf.getChannelData(0); for (let i = 0; i < n; i++) d[i] = Math.random() * 2 - 1; } const src = audioCtx.createBufferSource(); src.buffer = noiseBuf; const filter = audioCtx.createBiquadFilter(); filter.type = 'bandpass'; filter.Q.value = 1.4; filter.frequency.setValueAtTime(500, t); filter.frequency.exponentialRampToValueAtTime(1800, t + 0.22); const gain = audioCtx.createGain(); gain.gain.setValueAtTime(0.0001, t); gain.gain.exponentialRampToValueAtTime(0.16, t + 0.04); gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.28); src.connect(filter).connect(gain).connect(audioCtx.destination); src.start(t); src.stop(t + 0.3); }
+function playAbility() { if (!audioCtx) return; const t0 = audioCtx.currentTime; [261.63, 329.63, 392.00].forEach((f, i) => { const t = t0 + i * 0.08; const osc = audioCtx.createOscillator(), gain = audioCtx.createGain(); osc.type = 'square'; osc.frequency.setValueAtTime(f, t); gain.gain.setValueAtTime(0.0001, t); gain.gain.exponentialRampToValueAtTime(0.12, t + 0.02); gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.32); osc.connect(gain).connect(audioCtx.destination); osc.start(t); osc.stop(t + 0.36); }); }
+function playShieldReady() { if (!audioCtx) return; const t = audioCtx.currentTime; [620, 930].forEach((f, i) => { const osc = audioCtx.createOscillator(), gain = audioCtx.createGain(); osc.type = 'sine'; osc.frequency.setValueAtTime(f, t + i * 0.07); gain.gain.setValueAtTime(0.0001, t + i * 0.07); gain.gain.exponentialRampToValueAtTime(0.11, t + i * 0.07 + 0.02); gain.gain.exponentialRampToValueAtTime(0.0001, t + i * 0.07 + 0.2); osc.connect(gain).connect(audioCtx.destination); osc.start(t + i * 0.07); osc.stop(t + i * 0.07 + 0.25); }); }
+function playShieldBreak() { if (!audioCtx) return; const t = audioCtx.currentTime; const osc = audioCtx.createOscillator(), gain = audioCtx.createGain(); osc.type = 'triangle'; osc.frequency.setValueAtTime(980, t); osc.frequency.exponentialRampToValueAtTime(320, t + 0.16); gain.gain.setValueAtTime(0.16, t); gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.2); osc.connect(gain).connect(audioCtx.destination); osc.start(t); osc.stop(t + 0.22); }
+function playSlow() { if (!audioCtx) return; const t = audioCtx.currentTime; const osc = audioCtx.createOscillator(), gain = audioCtx.createGain(); osc.type = 'sawtooth'; osc.frequency.setValueAtTime(240, t); osc.frequency.exponentialRampToValueAtTime(80, t + 0.6); gain.gain.setValueAtTime(0.10, t); gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.7); osc.connect(gain).connect(audioCtx.destination); osc.start(t); osc.stop(t + 0.75); }
+function playBossSpawn() { if (!audioCtx) return; const t = audioCtx.currentTime; const osc = audioCtx.createOscillator(), gain = audioCtx.createGain(); osc.type = 'sawtooth'; osc.frequency.setValueAtTime(196, t); osc.frequency.exponentialRampToValueAtTime(49, t + 0.7); gain.gain.setValueAtTime(0.22, t); gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.8); osc.connect(gain).connect(audioCtx.destination); osc.start(t); osc.stop(t + 0.85); }
+function playBossVolley() { if (!audioCtx) return; const t = audioCtx.currentTime; const osc = audioCtx.createOscillator(), gain = audioCtx.createGain(); osc.type = 'square'; osc.frequency.setValueAtTime(320, t); osc.frequency.exponentialRampToValueAtTime(140, t + 0.12); gain.gain.setValueAtTime(0.07, t); gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.14); osc.connect(gain).connect(audioCtx.destination); osc.start(t); osc.stop(t + 0.15); }
+function playTeleport() { if (!audioCtx) return; const t = audioCtx.currentTime; const osc = audioCtx.createOscillator(), gain = audioCtx.createGain(); osc.type = 'sine'; osc.frequency.setValueAtTime(300, t); osc.frequency.exponentialRampToValueAtTime(1200, t + 0.18); gain.gain.setValueAtTime(0.14, t); gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.24); osc.connect(gain).connect(audioCtx.destination); osc.start(t); osc.stop(t + 0.26); }
+function playLaserWarn() { if (!audioCtx) return; const t = audioCtx.currentTime; [0, 0.12, 0.24].forEach(off => { const osc = audioCtx.createOscillator(), gain = audioCtx.createGain(); osc.type = 'square'; osc.frequency.setValueAtTime(880, t + off); gain.gain.setValueAtTime(0.0001, t + off); gain.gain.exponentialRampToValueAtTime(0.09, t + off + 0.01); gain.gain.exponentialRampToValueAtTime(0.0001, t + off + 0.09); osc.connect(gain).connect(audioCtx.destination); osc.start(t + off); osc.stop(t + off + 0.1); }); }
+function playLaserFire() { if (!audioCtx) return; const t = audioCtx.currentTime; const osc = audioCtx.createOscillator(), gain = audioCtx.createGain(); osc.type = 'sawtooth'; osc.frequency.setValueAtTime(180, t); osc.frequency.exponentialRampToValueAtTime(60, t + 0.5); gain.gain.setValueAtTime(0.18, t); gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.5); osc.connect(gain).connect(audioCtx.destination); osc.start(t); osc.stop(t + 0.55); }
+function playSummon() { if (!audioCtx) return; const t = audioCtx.currentTime; const osc = audioCtx.createOscillator(), gain = audioCtx.createGain(); osc.type = 'square'; osc.frequency.setValueAtTime(420, t); osc.frequency.exponentialRampToValueAtTime(760, t + 0.12); gain.gain.setValueAtTime(0.07, t); gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.16); osc.connect(gain).connect(audioCtx.destination); osc.start(t); osc.stop(t + 0.18); }
+function playBossDeath() { playExplosion(); if (!audioCtx) return; const t = audioCtx.currentTime; const osc = audioCtx.createOscillator(), g = audioCtx.createGain(); osc.type = 'sawtooth'; osc.frequency.setValueAtTime(110, t); osc.frequency.exponentialRampToValueAtTime(28, t + 0.8); g.gain.setValueAtTime(0.28, t); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.9); osc.connect(g).connect(audioCtx.destination); osc.start(t); osc.stop(t + 0.95); [523.25, 659.25, 783.99, 1046.5].forEach((f, i) => { const tt = t + 0.15 + i * 0.09; const o = audioCtx.createOscillator(), gg = audioCtx.createGain(); o.type = 'triangle'; o.frequency.setValueAtTime(f, tt); gg.gain.setValueAtTime(0.0001, tt); gg.gain.exponentialRampToValueAtTime(0.14, tt + 0.02); gg.gain.exponentialRampToValueAtTime(0.0001, tt + 0.35); o.connect(gg).connect(audioCtx.destination); o.start(tt); o.stop(tt + 0.4); }); }
+
+let levelUp = false;
+const BTN_W = 300, BTN_H = 64, BTN_GAP = 18;
+const UPGRADES = [
+  { label: '增加移动速度', tip: '移动速度 +10%', apply() { SPEED = Math.round(SPEED * 1.1); } },
+  { label: '增加子弹伤害', tip: '每发子弹伤害 +1', apply() { BULLET_DMG += 1; } },
+  { label: '增加最大生命值', tip: '生命上限 +20，并回复 20 点', apply() { MAX_HP += 20; hp = Math.min(MAX_HP, hp + 20); } },
+  { label: '增加子弹射速', tip: '射击冷却 -15%', apply() { SHOOT_CD = Math.max(0.08, SHOOT_CD * 0.85); } },
+  { label: '增加近战伤害', tip: '近战伤害 +2', apply() { MELEE_DMG += 2; } },
+  { label: '增加经验获取', tip: '经验获取 +20%', apply() { XP_MULT += 0.2; } },
+  { label: '增加子弹大小', tip: '子弹半径 +20%，更容易命中', apply() { BULLET_R *= 1.2; } },
+  { label: '暴击率 +1%', tip() { return '暴击率 ' + CRIT_RATE + '% → ' + Math.min(CRIT_MAX_RATE, CRIT_RATE + 1) + '% · 子弹命中可暴击'; }, apply() { CRIT_RATE = Math.min(CRIT_MAX_RATE, CRIT_RATE + 1); }, maxed() { return CRIT_RATE >= CRIT_MAX_RATE; } },
+  { label: '暴击伤害 +20%', tip() { return '暴击伤害 ' + CRIT_DMG + '% → ' + (CRIT_DMG + 20) + '% · 当前暴击率 ' + CRIT_RATE + '%'; }, apply() { CRIT_DMG += 20; } },
+];
+let btnRects = [];
+function pickUpgrades() { const pool = UPGRADES.filter(u => !(u.maxed && u.maxed())); for (let i = pool.length - 1; i > 0; i--) { const j = (Math.random() * (i + 1)) | 0; [pool[i], pool[j]] = [pool[j], pool[i]]; } return pool.slice(0, 3); }
+
+const ABIL_LEVELS = [5, 30, 50]; const ABIL_MAX = 3;
+const PIERCE_MAX = 2, BOUNCE_MAX = 1, LSTEAL_CHANCE = 0.20, LSTEAL_HEAL = 5;
+const SPREAD_N = 3, SPREAD_ANG = 0.22, BURN_TIME = 3, BURN_DPS = 1;
+const REGEN_INTERVAL = 10, REGEN_MAX = 1, SLOW_INTERVAL = 30, SLOW_TIME = 3, SLOW_FACTOR = 0.5;
+let abilityUp = false, pendingAbilityN = 0, abilityMilestone = 0;
+let currentAbilities = [], abilityBtnRects = [];
+const ownedAbilities = [];
+const ABILITIES = [
+  { key: 'pierce', label: '子弹穿透', tip: '子弹击中怪物后不消失，最多穿透 2 个怪物', apply() { ownedAbilities.push('pierce'); } },
+  { key: 'bounce', label: '弹射子弹', tip: '子弹击中怪物后弹射向最近的另一个怪物（最多弹射 1 次）', apply() { ownedAbilities.push('bounce'); } },
+  { key: 'lifesteal', label: '吸血光环', tip: '击杀怪物时 20% 概率回复 5 点生命值', apply() { ownedAbilities.push('lifesteal'); } },
+  { key: 'spread', label: '弹幕扩散', tip: '每次射击变为 3 发扇形散射，贴身时可多发命中同一目标', apply() { ownedAbilities.push('spread'); } },
+  { key: 'burn', label: '燃烧弹', tip: '子弹命中点燃目标，3 秒内每秒损失 1 点生命（重复命中刷新时长）', apply() { ownedAbilities.push('burn'); } },
+  { key: 'regen', label: '护盾再生', tip: '每 10 秒自动生成一层护盾，抵挡一次伤害（上限 1 层）', apply() { ownedAbilities.push('regen'); } },
+  { key: 'slow', label: '时间减缓', tip: '每 30 秒自动触发，持续 3 秒，怪物与弹幕速度减半', apply() { ownedAbilities.push('slow'); } },
+];
+const ABIL_LABEL = { pierce: '子弹穿透', bounce: '弹射子弹', lifesteal: '吸血光环', spread: '弹幕扩散', burn: '燃烧弹', regen: '护盾再生', slow: '时间减缓' };
+function hasAbil(k) { return ownedAbilities.indexOf(k) !== -1; }
+function isAbilityLevel(lv) { return ABIL_LEVELS.indexOf(lv) !== -1; }
+function pickAbilities() { const pool = ABILITIES.filter(a => ownedAbilities.indexOf(a.key) === -1); for (let i = pool.length - 1; i > 0; i--) { const j = (Math.random() * (i + 1)) | 0; [pool[i], pool[j]] = [pool[j], pool[i]]; } return pool.slice(0, 3); }
+function maybeShowAbility() { if (gameOver || levelUp || abilityUp || pendingAbilityN <= 0) return; pendingAbilityN--; if (ownedAbilities.length >= ABIL_MAX) { pendingAbilityN = 0; return; } currentAbilities = pickAbilities(); if (currentAbilities.length === 0) { pendingAbilityN = 0; return; } abilityUp = true; playAbility(); }
+
+const floaters = [];
+function addFloater(x, y, str, color) { floaters.push({ x, y, str, color, t: 1, life: 1 }); }
+const critTexts = [];
+function addCritText(x, y) { critTexts.push({ x: x + (Math.random() - 0.5) * 18, y: y - 4, t: CRIT_FX_TIME, life: CRIT_FX_TIME }); }
+
+const keys = new Set();
+addEventListener('keydown', e => { ensureAudio(); const k = e.key.toLowerCase(); keys.add(k); if (k === 'escape' && !e.repeat && !inMenu && !gameOver && !levelUp && !abilityUp) { paused = !paused; mouseDown = false; keys.clear(); return; } if (k === 'r' && gameOver) { restart(); inMenu = false; return; } if (k === 'x' && !inMenu && !gameOver && !levelUp && !abilityUp && !paused) meleeAttack(); if (e.code === 'ShiftLeft' && !e.repeat && !inMenu && !gameOver && !levelUp && !abilityUp && !paused) tryRoll(); });
+addEventListener('keyup', e => keys.delete(e.key.toLowerCase()));
+addEventListener('blur', () => { keys.clear(); mouseDown = false; });
+
+const bullets = [], ebullets = [], enemies = [];
+const mouse = { x: W / 2, y: W / 2 };
+let mouseDown = false;
+addEventListener('mousemove', e => { mouse.x = e.clientX; mouse.y = e.clientY; });
+
+function tryShoot() {
+  if (inMenu || gameOver || levelUp || abilityUp || paused) return;
+  if (shootCd > 0) return;
+  shootCd = SHOOT_CD;
+  const cx = player.x + SIZE / 2, cy = player.y + SIZE / 2;
+  let dx, dy;
+  if (isMobile && aimStick.active) {
+    dx = aimStick.dx; dy = aimStick.dy;
+  } else {
+    dx = mouse.x + cam.x - cx; dy = mouse.y + cam.y - cy;
+  }
+  const len = Math.hypot(dx, dy) || 1;
+  const baseAng = Math.atan2(dy, dx);
+  const nShots = hasAbil('spread') ? SPREAD_N : 1;
+  for (let k = 0; k < nShots; k++) {
+    const a = baseAng + (k - (nShots - 1) / 2) * SPREAD_ANG;
+    bullets.push({ x: cx, y: cy, vx: Math.cos(a) * BULLET_SPEED, vy: Math.sin(a) * BULLET_SPEED, pierce: hasAbil('pierce') ? PIERCE_MAX : 0, bounce: hasAbil('bounce') ? BOUNCE_MAX : 0, hits: null });
+  }
+  playShoot();
+}
+
+addEventListener('mousedown', e => {
+  ensureAudio();
+  if (inMenu) {
+    if (menuBtnRect && e.clientX >= menuBtnRect.x && e.clientX <= menuBtnRect.x + menuBtnRect.w && e.clientY >= menuBtnRect.y && e.clientY <= menuBtnRect.y + menuBtnRect.h) { inMenu = false; paused = false; keys.clear(); mouseDown = false; }
+    return;
+  }
+  if (gameOver) return;
+  if (paused) return;
+  if (levelUp) { for (const b of btnRects) { if (e.clientX >= b.x && e.clientX <= b.x + b.w && e.clientY >= b.y && e.clientY <= b.y + b.h) { b.apply(); levelUp = false; checkLevelUp(); maybeShowAbility(); break; } } return; }
+  if (abilityUp) { for (const b of abilityBtnRects) { if (e.clientX >= b.x && e.clientX <= b.x + b.w && e.clientY >= b.y && e.clientY <= b.y + b.h) { b.apply(); abilityUp = false; checkLevelUp(); maybeShowAbility(); break; } } return; }
+  if (e.button !== 0) return;
+  mouseDown = true; tryShoot();
+});
+addEventListener('mouseup', e => { if (e.button === 0) mouseDown = false; });
+
+function updateCam() { const px = player.x + SIZE / 2, py = player.y + SIZE / 2; cam.x = MW <= W ? (MW - W) / 2 : Math.max(0, Math.min(MW - W, px - W / 2)); cam.y = MH <= H ? (MH - H) / 2 : Math.max(0, Math.min(MH - H, py - H / 2)); }
+updateCam();
+
+let spawnTimer = 0, spawnInterval = 1.0;
+let rT = 0, bT = 0, pT = 0, oT = 0, sT = 0, bufT = 0;
+function spawnEnemy(t) {
+  const L = WALL, R = MW - WALL - ENEMY_SIZE; const T = WALL, B = MH - WALL - ENEMY_SIZE;
+  const spanX = Math.max(0, R - L), spanY = Math.max(0, B - T);
+  const side = (Math.random() * 4) | 0; let x, y;
+  if      (side === 0) { x = L + Math.random() * spanX; y = T; }
+  else if (side === 2) { x = L + Math.random() * spanX; y = B; }
+  else if (side === 1) { x = R; y = T + Math.random() * spanY; }
+  else                 { x = L; y = T + Math.random() * spanY; }
+  const mhp = EHP[t] + hpLevel();
+  enemies.push({ x, y, t, size: ENEMY_SIZE, hp: mhp, maxHp: mhp, fire: .8, cd: 1 + Math.random(), hook: null, id: eid++, burnT: 0, burnTick: 0, bt: t === 'buf' ? (Math.random() < 0.5 ? 'atk' : 'hp') : null });
+}
+function pickBossMechs() { const n = (bossCount % 3) + 1; if (bossCount % 3 === 0) bossCycleUsed.length = 0; const pool = BOSS_MECHS.filter(m => bossCycleUsed.indexOf(m.key) === -1); for (let i = pool.length - 1; i > 0; i--) { const j = (Math.random() * (i + 1)) | 0; [pool[i], pool[j]] = [pool[j], pool[i]]; } const picked = pool.slice(0, n).map(m => m.key); picked.forEach(k => bossCycleUsed.push(k)); return picked; }
+function spawnBoss() {
+  const mechs = pickBossMechs(); bossCount++;
+  enemies.push({ x: (MW - BOSS_SIZE) / 2, y: (MH - BOSS_SIZE) / 2, t: 'boss', size: BOSS_SIZE, hp: BOSS_HP, maxHp: BOSS_HP, fire: BOSS_FIRE_CD, cd: 0, hook: null, id: eid++, burnT: 0, burnTick: 0, mechs, tpT: BOSS_TP_CD, laserT: BOSS_LASER_CD, laserPhase: 0, laserWarnT: 0, laserFireT: 0, laserAng: 0, healT: BOSS_HEAL_CD, summonT: BOSS_SUMMON_CD });
+  bossAlert = BOSS_ALERT; playBossSpawn();
+}
+function restart() {
+  gameOver = false; paused = false; time = 0; puller = null; SPEED = 320; BULLET_DMG = 1; MAX_HP = 100; SHOOT_CD = 0.25; MELEE_DMG = 3; XP_MULT = 1; BULLET_R = 5; CRIT_RATE = 0; CRIT_DMG = 200; levelUp = false; abilityUp = false; pendingAbilityN = 0; abilityMilestone = 0; ownedAbilities.length = 0; currentAbilities = []; rolling = false; rollT = 0; rollCd = 0; rollDX = 1; rollDY = 0; regenT = 0; regenShield = 0; slowT = 0; slowLeft = 0; hp = MAX_HP; inv = 0; shield = 0; poisonTick = 0; onPoison = false; meleeCd = 0; meleeFx = null; shootCd = 0; mouseDown = false; currentUpgrades = []; xp = 0; level = 1; bossTimer = 0; bossAlert = 0; bossCount = 0; bossCycleUsed.length = 0; floaters.length = 0; critTexts.length = 0; rT = bT = pT = oT = sT = bufT = 0; bullets.length = 0; ebullets.length = 0; enemies.length = 0; drops.length = 0; poisons.length = 0; summonFx.length = 0; teleportFx.length = 0; spawnTimer = 0; spawnInterval = 1.0; player.x = (MW - SIZE) / 2; player.y = (MH - SIZE) / 2; updateCam();
+}
+function circleHitsRect(cx, cy, r, rx, ry, rw, rh) { const nx = Math.max(rx, Math.min(cx, rx + rw)); const ny = Math.max(ry, Math.min(cy, ry + rh)); const dx = cx - nx, dy = cy - ny; return dx * dx + dy * dy <= r * r; }
+function nearestEnemy(b) { let best = null, bd = Infinity; for (const e of enemies) { if (b.hits && b.hits.has(e.id)) continue; const dx = e.x + e.size / 2 - b.x, dy = e.y + e.size / 2 - b.y; const d2 = dx * dx + dy * dy; if (d2 < bd) { bd = d2; best = e; } } return best; }
+function hurt(dmg) { if (rolling || inv > 0 || shield > 0) return; if (regenShield > 0) { regenShield = 0; inv = INV_TIME; playShieldBreak(); addFloater(player.x + SIZE / 2, player.y - 6, '格挡!', '#7ef0a0'); return; } hp -= dmg; inv = INV_TIME; if (hp <= 0) { hp = 0; gameOver = true; } }
+function hurtPoison(dmg) { if (rolling || shield > 0) return; if (regenShield > 0) { regenShield = 0; playShieldBreak(); addFloater(player.x + SIZE / 2, player.y - 6, '格挡!', '#7ef0a0'); return; } hp -= dmg; addFloater(player.x + SIZE / 2, player.y - 6, '-' + dmg, '#57f287'); if (hp <= 0) { hp = 0; gameOver = true; } }
+function checkLevelUp() { if (levelUp || abilityUp || gameOver) return; while (xp >= xpNeeded(level)) { xp -= xpNeeded(level); level++; if (isAbilityLevel(level) && ownedAbilities.length < ABIL_MAX) { pendingAbilityN++; abilityMilestone = level; } levelUp = true; currentUpgrades = pickUpgrades(); playLevelUp(); break; } }
+function gainXP(n) { xp += Math.round(n * XP_MULT); checkLevelUp(); }
+function tryDrop(e) { if (Math.random() >= DROP_CHANCE) return; drops.push({ x: e.x + e.size / 2, y: e.y + e.size / 2, t: DROP_KINDS[(Math.random() * DROP_KINDS.length) | 0], life: DROP_LIFE }); }
+function dropBossLoot(e) { const cx = e.x + e.size / 2, cy = e.y + e.size / 2; const lo = WALL + DROP_SIZE / 2; for (let i = 0; i < BOSS_DROPS; i++) { const a = (i / BOSS_DROPS) * Math.PI * 2 + Math.random() * 0.6; const r = 24 + Math.random() * 46; drops.push({ x: Math.max(lo, Math.min(MW - lo, cx + Math.cos(a) * r)), y: Math.max(lo, Math.min(MH - lo, cy + Math.sin(a) * r)), t: DROP_KINDS[(Math.random() * DROP_KINDS.length) | 0], life: DROP_LIFE }); } }
+function dropPoison(cx, cy) { if (poisons.length >= POISON_MAX) poisons.shift(); poisons.push({ x: cx, y: cy, life: POISON_LIFE }); }
+function summonMinion(e) { const a = Math.random() * Math.PI * 2; const r = SUMMON_R_LO + Math.random() * (SUMMON_R_HI - SUMMON_R_LO); const cx = e.x + e.size / 2, cy = e.y + e.size / 2; const x = Math.max(WALL, Math.min(MW - WALL - ENEMY_SIZE, cx + Math.cos(a) * r)); const y = Math.max(WALL, Math.min(MH - WALL - ENEMY_SIZE, cy + Math.sin(a) * r)); const mhp = EHP.g + hpLevel(); enemies.push({ x, y, t: 'g', size: ENEMY_SIZE, hp: mhp, maxHp: mhp, fire: .8, cd: 1 + Math.random(), hook: null, id: eid++, burnT: 0, burnTick: 0 }); summonFx.push({ x: x + ENEMY_SIZE / 2, y: y + ENEMY_SIZE / 2, t: SUMMON_FX, life: SUMMON_FX }); playSummon(); }
+function nearBuffer(e, bt) { const cx = e.x + e.size / 2, cy = e.y + e.size / 2; for (const b of enemies) { if (b.t !== 'buf' || b.bt !== bt) continue; if (Math.hypot(b.x + b.size / 2 - cx, b.y + b.size / 2 - cy) <= BUFF_RANGE) return true; } return false; }
+function isAtkBuffed(e) { if (e.t === 'buf') return false; return nearBuffer(e, 'atk'); }
+function onEnemyKilled(e) { if (puller === e) puller = null; if (e.t === 'boss') { playBossDeath(); gainXP(BOSS_XP); dropBossLoot(e); } else { playExplosion(); tryDrop(e); gainXP(EXP[e.t]); } if (hasAbil('lifesteal') && hp < MAX_HP && Math.random() < LSTEAL_CHANCE) { hp = Math.min(MAX_HP, hp + LSTEAL_HEAL); addFloater(player.x + SIZE / 2, player.y - 6, '+' + LSTEAL_HEAL, '#7ef0a0'); playHeal(); } }
+function meleeAttack() {
+  if (meleeCd > 0) return; meleeCd = MELEE_CD;
+  const cx = player.x + SIZE / 2, cy = player.y + SIZE / 2;
+  const aim = Math.atan2(mouse.y + cam.y - cy, mouse.x + cam.x - cx); const kx = Math.cos(aim), ky = Math.sin(aim);
+  meleeFx = { ang: aim, t: MELEE_FX }; let parried = 0;
+  for (let i = ebullets.length - 1; i >= 0; i--) { const b = ebullets[i]; const dx = b.x - cx, dy = b.y - cy; const dist = Math.hypot(dx, dy); if (dist > MELEE_RANGE + b.r) continue; if (dist >= 1) { let diff = Math.atan2(dy, dx) - aim; if (diff > Math.PI) diff -= Math.PI * 2; if (diff < -Math.PI) diff += Math.PI * 2; if (Math.abs(diff) > MELEE_ARC / 2) continue; } ebullets.splice(i, 1); parried++; }
+  if (parried > 0) playParry();
+  for (let i = enemies.length - 1; i >= 0; i--) { const e = enemies[i]; const dx = e.x + e.size / 2 - cx; const dy = e.y + e.size / 2 - cy; const dist = Math.hypot(dx, dy); if (dist > MELEE_RANGE + e.size / 2) continue; let diff = Math.atan2(dy, dx) - aim; if (diff > Math.PI) diff -= Math.PI * 2; if (diff < -Math.PI) diff += Math.PI * 2; if (dist < 1 || Math.abs(diff) <= MELEE_ARC / 2) { e.hp -= MELEE_DMG; e.x += kx * MELEE_KNOCK; e.y += ky * MELEE_KNOCK; if (e.hp <= 0) { onEnemyKilled(e); enemies.splice(i, 1); } } }
+}
+function tryRoll() {
+  if (rolling || rollCd > 0 || gameOver || levelUp || abilityUp || paused) return;
+  let dx = (keys.has('d') ? 1 : 0) - (keys.has('a') ? 1 : 0); let dy = (keys.has('s') ? 1 : 0) - (keys.has('w') ? 1 : 0);
+  if (isMobile && moveStick.active) { dx = moveStick.dx; dy = moveStick.dy; }
+  if (dx === 0 && dy === 0) { dx = mouse.x + cam.x - (player.x + SIZE / 2); dy = mouse.y + cam.y - (player.y + SIZE / 2); }
+  const len = Math.hypot(dx, dy); if (len < 0.001) { dx = 1; dy = 0; } else { dx /= len; dy /= len; }
+  rollDX = dx; rollDY = dy; rolling = true; rollT = ROLL_TIME; if (puller) puller = null; playRoll();
+}
+function drawMenu() {
+  ctx.fillStyle = '#16161a'; ctx.fillRect(0, 0, W, H);
+  const g = ctx.createRadialGradient(W / 2, H / 2, 0, W / 2, H / 2, Math.max(W, H) * 0.62); g.addColorStop(0, 'rgba(157, 78, 221, .12)'); g.addColorStop(1, 'rgba(0, 0, 0, 0)'); ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  const pulse = 0.55 + 0.45 * Math.sin(performance.now() / 500); ctx.save(); ctx.shadowColor = 'rgba(157, 78, 221, ' + pulse.toFixed(2) + ')'; ctx.shadowBlur = 24 + 16 * pulse; ctx.fillStyle = '#e9d5ff'; ctx.font = 'bold 88px "PingFang SC", "Microsoft YaHei", sans-serif'; ctx.fillText('无 尽 地 牢', W / 2, H / 2 - 150); ctx.restore();
+  ctx.fillStyle = '#9a9aa5'; ctx.font = '15px "PingFang SC", "Microsoft YaHei", sans-serif'; ctx.fillText('在无尽刷新的怪物潮中，活得更久', W / 2, H / 2 - 96);
+  const bw = 280, bh = 68; const bx = W / 2 - bw / 2, by = H / 2 - 40; const hov = mouse.x >= bx && mouse.x <= bx + bw && mouse.y >= by && mouse.y <= by + bh; menuBtnRect = { x: bx, y: by, w: bw, h: bh };
+  ctx.fillStyle = hov ? '#6d3aad' : '#3a2a52'; ctx.fillRect(bx, by, bw, bh); ctx.strokeStyle = hov ? '#e9d5ff' : '#9d4edd'; ctx.lineWidth = 2; ctx.strokeRect(bx, by, bw, bh);
+  ctx.fillStyle = hov ? '#ffffff' : '#e9d5ff'; ctx.font = 'bold 26px "PingFang SC", "Microsoft YaHei", sans-serif'; ctx.fillText(hov ? '▶ 开始游戏' : '开始游戏', W / 2, by + bh / 2 + 1);
+  ctx.fillStyle = '#9a9aa5'; ctx.font = '14px Consolas, "PingFang SC", "Microsoft YaHei", sans-serif'; ctx.fillText('WASD 移动 · 鼠标射击（可长按） · X 近战 · Shift 翻滚 · ESC 暂停 / 继续', W / 2, H / 2 + 96);
+  canvas.style.cursor = hov ? 'pointer' : 'default';
+}
+
+let last = performance.now();
+//region 核心引擎：游戏主循环
+function loop(now) {
+  const dt = Math.min((now - last) / 1000, 0.05); last = now;
+  if (!inMenu && !gameOver && !levelUp && !abilityUp && !paused) {
+    time += dt;
+    if (inv > 0) inv -= dt;
+    if (shield > 0) shield -= dt;
+    if (meleeCd > 0) meleeCd -= dt;
+    if (shootCd > 0) shootCd -= dt;
+    if (mouseDown) tryShoot();
+    if (bossAlert > 0) bossAlert -= dt;
+    if (hasAbil('slow')) { slowT += dt; if (slowLeft > 0) slowLeft -= dt; if (slowT >= SLOW_INTERVAL) { slowT = 0; slowLeft = SLOW_TIME; playSlow(); } }
+    const slowMul = hasAbil('slow') && slowLeft > 0 ? SLOW_FACTOR : 1;
+    if (hasAbil('regen') && regenShield < REGEN_MAX) { regenT += dt; if (regenT >= REGEN_INTERVAL) { regenT = 0; regenShield = REGEN_MAX; playShieldReady(); } }
+    if (meleeFx) { meleeFx.t -= dt; if (meleeFx.t <= 0) meleeFx = null; }
+    for (let i = floaters.length - 1; i >= 0; i--) { const f = floaters[i]; f.t -= dt; if (f.t <= 0) floaters.splice(i, 1); }
+    for (let i = critTexts.length - 1; i >= 0; i--) { const c = critTexts[i]; c.t -= dt; if (c.t <= 0) critTexts.splice(i, 1); }
+    for (let i = summonFx.length - 1; i >= 0; i--) { const sf = summonFx[i]; sf.t -= dt; if (sf.t <= 0) summonFx.splice(i, 1); }
+    for (let i = teleportFx.length - 1; i >= 0; i--) { const tf = teleportFx[i]; tf.t -= dt; if (tf.t <= 0) teleportFx.splice(i, 1); }
+    if (rolling) { rollT -= dt; player.x += rollDX * ROLL_SPEED * dt; player.y += rollDY * ROLL_SPEED * dt; if (rollT <= 0) { rolling = false; rollCd = ROLL_CD; } } 
+    else {
+      if (rollCd > 0) rollCd -= dt;
+      if (puller) { const dx = puller.x + puller.size / 2 - (player.x + SIZE / 2); const dy = puller.y + puller.size / 2 - (player.y + SIZE / 2); const d = Math.hypot(dx, dy) || 1; player.x += dx / d * PULL_SPEED * slowMul * dt; player.y += dy / d * PULL_SPEED * slowMul * dt; if (d < puller.size * .8) puller = null; } 
+      else { let dx = (keys.has('d') ? 1 : 0) - (keys.has('a') ? 1 : 0); let dy = (keys.has('s') ? 1 : 0) - (keys.has('w') ? 1 : 0); if (isMobile && moveStick.active) { dx = moveStick.dx; dy = moveStick.dy; } if (dx && dy && !moveStick.active) { dx *= Math.SQRT1_2; dy *= Math.SQRT1_2; } player.x += dx * SPEED * dt; player.y += dy * SPEED * dt; }
+    }
+    player.x = Math.max(WALL, Math.min(MW - WALL - SIZE, player.x)); player.y = Math.max(WALL, Math.min(MH - WALL - SIZE, player.y)); updateCam();
+
+    spawnTimer += dt; if (spawnTimer >= spawnInterval) { spawnTimer = 0; spawnInterval = scaledInterval(1.0 + Math.random() * 0.8, MIN_SPAWN_G); spawnEnemy('g'); }
+    rT += dt; if (time >= UNLOCK_R && rT >= scaledInterval(INT_R, MIN_SPAWN_OTH)) { rT = 0; spawnEnemy('r'); }
+    bT += dt; if (time >= UNLOCK_B && bT >= scaledInterval(INT_B, MIN_SPAWN_OTH)) { bT = 0; spawnEnemy('b'); }
+    pT += dt; if (time >= UNLOCK_P && pT >= scaledInterval(INT_P, MIN_SPAWN_OTH)) { pT = 0; spawnEnemy('p'); }
+    oT += dt; if (time >= UNLOCK_O && oT >= scaledInterval(INT_O, MIN_SPAWN_O)) { oT = 0; spawnEnemy('o'); }
+    sT += dt; if (time >= UNLOCK_S && sT >= scaledInterval(INT_S, MIN_SPAWN_S)) { sT = 0; spawnEnemy('s'); }
+    bufT += dt; if (time >= UNLOCK_BUF && bufT >= scaledInterval(INT_BUF, MIN_SPAWN_BUF)) { bufT = 0; spawnEnemy('buf'); }
+    bossTimer += dt; if (bossTimer >= BOSS_EVERY) { bossTimer -= BOSS_EVERY; spawnBoss(); }
+    const pcx = player.x + SIZE / 2, pcy = player.y + SIZE / 2;
+    
+    for (let ei = enemies.length - 1; ei >= 0; ei--) {
+      const e = enemies[ei];
+      if (e.burnT > 0) { e.burnT -= dt; e.burnTick += dt; while (e.burnTick >= 1) { e.burnTick -= 1; e.hp -= BURN_DPS; if (e.hp <= 0) break; } if (e.hp <= 0) { onEnemyKilled(e); enemies.splice(ei, 1); continue; } }
+      if (e.t !== 'buf') { if (nearBuffer(e, 'hp')) { if (!e.hpBuffed) { e.hpBuffed = true; e.maxHp *= BUFF_HP_MULT; e.hp *= BUFF_HP_MULT; } } else if (e.hpBuffed) { e.hpBuffed = false; e.maxHp /= BUFF_HP_MULT; e.hp = Math.min(e.hp, e.maxHp); } }
+      const ex = e.x + e.size / 2, ey = e.y + e.size / 2; const dx = pcx - ex, dy = pcy - ey; const d = Math.hypot(dx, dy) || 1;
+      if (e.t === 'b') { const mv = d > RANGE_HI ? 1 : d < RANGE_LO ? -1 : 0; e.x += dx / d * mv * BLUE_SPEED * slowMul * dt; e.y += dy / d * mv * BLUE_SPEED * slowMul * dt; e.fire -= dt; if (e.fire <= 0) { e.fire = 1.2 + Math.random() * .8; const ax = pcx + (Math.random() - .5) * 60; const ay = pcy + (Math.random() - .5) * 60; const l = Math.hypot(ax - ex, ay - ey) || 1; ebullets.push({ x: ex, y: ey, vx: (ax - ex) / l * EB_SPEED, vy: (ay - ey) / l * EB_SPEED, r: EB_R }); } } 
+      else if (e.t === 'p') { e.x += dx / d * PURP_SPEED * slowMul * dt; e.y += dy / d * PURP_SPEED * slowMul * dt; const h = e.hook; if (h) { if (h.out) { h.x += h.vx * slowMul * dt; h.y += h.vy * slowMul * dt; h.len += HOOK_SPEED * slowMul * dt; if (h.len >= HOOK_MAX || h.x < WALL || h.x > MW - WALL || h.y < WALL || h.y > MH - WALL) h.out = false; else if (!rolling && circleHitsRect(h.x, h.y, HOOK_R, player.x, player.y, SIZE, SIZE)) { h.out = false; puller = e; } } else { const bx = ex - h.x, by = ey - h.y, bd = Math.hypot(bx, by) || 1; h.x += bx / bd * HOOK_BACK * slowMul * dt; h.y += by / bd * HOOK_BACK * slowMul * dt; if (bd < 24) e.hook = null; } } else { e.cd -= dt; if (e.cd <= 0) { e.cd = HOOK_CD + Math.random(); const tx = pcx + (Math.random() - .5) * HOOK_ERR; const ty = pcy + (Math.random() - .5) * HOOK_ERR; const l = Math.hypot(tx - ex, ty - ey) || 1; e.hook = { x: ex, y: ey, vx: (tx - ex) / l * HOOK_SPEED, vy: (ty - ey) / l * HOOK_SPEED, len: 0, out: true }; } } } 
+      else if (e.t === 'boss') { 
+        const hasMech = k => e.mechs.indexOf(k) !== -1;
+        const bspd = hasMech('haste') ? BOSS_SPEED * BOSS_HASTE_MULT : BOSS_SPEED; e.x += dx / d * bspd * slowMul * dt; e.y += dy / d * bspd * slowMul * dt;
+        e.fire -= dt; if (e.fire <= 0) { e.fire = BOSS_FIRE_CD; const ringN = hasMech('ringplus') ? BOSS_RING_N_PL : BOSS_RING_N; const base = Math.atan2(dy, dx); for (let k = 0; k < ringN; k++) { const a = base + k * Math.PI * 2 / ringN; ebullets.push({ x: ex, y: ey, vx: Math.cos(a) * BOSS_EB_SPEED, vy: Math.sin(a) * BOSS_EB_SPEED, r: BOSS_EB_R, c: BOSS_EB_COLOR }); } playBossVolley(); }
+        if (hasMech('teleport')) { e.tpT -= dt; if (e.tpT <= 0) { e.tpT = BOSS_TP_CD; teleportFx.push({ x: player.x + SIZE / 2, y: player.y + SIZE / 2, t: 0.4, life: 0.4 }); const bcx = e.x + e.size / 2, bcy = e.y + e.size / 2; const ta = Math.random() * Math.PI * 2; const tr = e.size / 2 + SIZE / 2 + 26; player.x = Math.max(WALL, Math.min(MW - WALL - SIZE, bcx + Math.cos(ta) * tr - SIZE / 2)); player.y = Math.max(WALL, Math.min(MH - WALL - SIZE, bcy + Math.sin(ta) * tr - SIZE / 2)); teleportFx.push({ x: player.x + SIZE / 2, y: player.y + SIZE / 2, t: 0.4, life: 0.4 }); updateCam(); playTeleport(); } }
+        if (hasMech('heal')) { e.healT -= dt; if (e.healT <= 0) { e.healT = BOSS_HEAL_CD; if (e.hp < e.maxHp) { e.hp = Math.min(e.maxHp, e.hp + BOSS_HEAL_AMT); addFloater(e.x + e.size / 2, e.y - 8, '+' + BOSS_HEAL_AMT, '#7ef0a0'); playHeal(); } } }
+        if (hasMech('summon')) { e.summonT -= dt; if (e.summonT <= 0) { e.summonT = BOSS_SUMMON_CD; summonMinion(e); } }
+        if (hasMech('laser')) { if (e.laserPhase === 0) { e.laserT -= dt; if (e.laserT <= 0) { e.laserPhase = 1; e.laserWarnT = LASER_WARN; e.laserAng = Math.atan2(pcy - ey, pcx - ex); playLaserWarn(); } } else if (e.laserPhase === 1) { e.laserWarnT -= dt; if (e.laserWarnT <= 0) { e.laserPhase = 2; e.laserFireT = LASER_DUR; playLaserFire(); } } else { e.laserFireT -= dt; const lx = Math.cos(e.laserAng), ly = Math.sin(e.laserAng); const relx = pcx - ex, rely = pcy - ey; if (relx * lx + rely * ly > 0 && Math.abs(lx * rely - ly * relx) <= LASER_W / 2 + 14) hurt(LASER_DMG); if (e.laserFireT <= 0) { e.laserPhase = 0; e.laserT = BOSS_LASER_CD; } } }
+      } 
+      else if (e.t === 'o') { e.x += dx / d * POISON_SPEED * slowMul * dt; e.y += dy / d * POISON_SPEED * slowMul * dt; if (d < POISON_NEAR) { e.cd -= dt; if (e.cd <= 0) { e.cd = POISON_DROP_CD; dropPoison(e.x + e.size / 2, e.y + e.size / 2); } } } 
+      else if (e.t === 's') { e.cd -= dt; if (e.cd <= 0) { e.cd = SUMMON_CD; summonMinion(e); } } 
+      else if (e.t === 'buf') { } 
+      else { const spd = e.t === 'r' ? RED_SPEED : ENEMY_SPEED; e.x += dx / d * spd * slowMul * dt; e.y += dy / d * spd * slowMul * dt; }
+      e.x = Math.max(WALL, Math.min(MW - WALL - e.size, e.x)); e.y = Math.max(WALL, Math.min(MH - WALL - e.size, e.y));
+    }
+    
+    for (const e of enemies) { if (e.t === 'p') continue; if (player.x < e.x + e.size && player.x + SIZE > e.x && player.y < e.y + e.size && player.y + SIZE > e.y) { hurt(CONTACT_DMG * (isAtkBuffed(e) ? BUFF_ATK_MULT : 1)); if (gameOver) break; } }
+    onPoison = false; for (let i = poisons.length - 1; i >= 0; i--) { const pf = poisons[i]; pf.life -= dt; if (pf.life <= 0) { poisons.splice(i, 1); continue; } if (player.x < pf.x + POISON_SIZE / 2 && player.x + SIZE > pf.x - POISON_SIZE / 2 && player.y < pf.y + POISON_SIZE / 2 && player.y + SIZE > pf.y - POISON_SIZE / 2) onPoison = true; }
+    if (onPoison && !gameOver) { poisonTick += dt; while (poisonTick >= 1) { poisonTick -= 1; hurtPoison(POISON_DPS); if (gameOver) break; } } else { poisonTick = 0; }
+    for (let i = ebullets.length - 1; i >= 0; i--) { const b = ebullets[i]; b.x += b.vx * slowMul * dt; b.y += b.vy * slowMul * dt; if (b.x - b.r < WALL || b.x + b.r > MW - WALL || b.y - b.r < WALL || b.y + b.r > MH - WALL) { ebullets.splice(i, 1); continue; } if (circleHitsRect(b.x, b.y, b.r, player.x, player.y, SIZE, SIZE)) { ebullets.splice(i, 1); hurt(EB_DMG); } }
+    for (let i = drops.length - 1; i >= 0; i--) { const d = drops[i]; d.life -= dt; if (d.life <= 0) { drops.splice(i, 1); continue; } if (player.x < d.x + DROP_SIZE / 2 && player.x + SIZE > d.x - DROP_SIZE / 2 && player.y < d.y + DROP_SIZE / 2 && player.y + SIZE > d.y - DROP_SIZE / 2) { if (d.t === 'potion') hp = Math.min(MAX_HP, hp + POTION_HEAL); else if (d.t === 'gem') gainXP(GEM_XP); else shield = SHIELD_TIME; playPickup(); drops.splice(i, 1); } }
+    for (let i = bullets.length - 1; i >= 0; i--) { const b = bullets[i]; b.x += b.vx * dt; b.y += b.vy * dt; if (b.x - BULLET_R < WALL || b.x + BULLET_R > MW - WALL || b.y - BULLET_R < WALL || b.y + BULLET_R > MH - WALL) { bullets.splice(i, 1); continue; } for (let j = enemies.length - 1; j >= 0; j--) { const e = enemies[j]; if (!circleHitsRect(b.x, b.y, BULLET_R, e.x, e.y, e.size, e.size)) continue; if (b.hits && b.hits.has(e.id)) continue; if (!b.hits) b.hits = new Set(); b.hits.add(e.id); const isCrit = Math.random() * 100 < CRIT_RATE; e.hp -= isCrit ? BULLET_DMG * CRIT_DMG / 100 : BULLET_DMG; if (isCrit) { addCritText(e.x + e.size / 2, e.y + e.size / 2); playCrit(); } if (hasAbil('burn')) e.burnT = BURN_TIME; if (e.hp <= 0) { onEnemyKilled(e); enemies.splice(j, 1); } if (b.bounce > 0) { const tgt = nearestEnemy(b); if (tgt) { b.bounce--; const tx = tgt.x + tgt.size / 2 - b.x, ty = tgt.y + tgt.size / 2 - b.y; const tl = Math.hypot(tx, ty) || 1; b.vx = tx / tl * BULLET_SPEED; b.vy = ty / tl * BULLET_SPEED; break; } } if (b.pierce > 0) { b.pierce--; break; } bullets.splice(i, 1); break; } }
+  }
+
+  if (inMenu) { hintEl.style.display = 'none'; drawMenu(); requestAnimationFrame(loop); return; }
+  hintEl.style.display = '';
+  ctx.fillStyle = '#16161a'; ctx.fillRect(0, 0, W, H); ctx.save(); ctx.translate(-Math.round(cam.x), -Math.round(cam.y)); ctx.drawImage(bg, 0, 0);
+  
+  for (const pf of poisons) { const px = pf.x - POISON_SIZE / 2, py = pf.y - POISON_SIZE / 2; const rate = pf.life <= 2 ? 14 : 5; const flick = 0.5 + 0.5 * Math.sin(time * rate + pf.x * 0.1 + pf.y * 0.1); ctx.globalAlpha = 0.20 + 0.08 * flick; ctx.fillStyle = '#3ddc6a'; ctx.fillRect(px, py, POISON_SIZE, POISON_SIZE); ctx.globalAlpha = 0.35 + 0.45 * flick; ctx.strokeStyle = '#57f287'; ctx.lineWidth = 2.5; ctx.strokeRect(px + 1, py + 1, POISON_SIZE - 2, POISON_SIZE - 2); ctx.globalAlpha = 1; }
+  ctx.strokeStyle = ctx.fillStyle = '#c77dff'; for (const e of enemies) if (e.hook) { ctx.lineWidth = 4; ctx.beginPath(); ctx.moveTo(e.x + e.size / 2, e.y + e.size / 2); ctx.lineTo(e.hook.x, e.hook.y); ctx.stroke(); ctx.beginPath(); ctx.arc(e.hook.x, e.hook.y, HOOK_R, 0, Math.PI * 2); ctx.fill(); }
+  if (puller) { ctx.lineWidth = 5; ctx.beginPath(); ctx.moveTo(puller.x + puller.size / 2, puller.y + puller.size / 2); ctx.lineTo(player.x + SIZE / 2, player.y + SIZE / 2); ctx.stroke(); }
+  for (const e of enemies) if (e.t === 'buf') { const bcx = e.x + e.size / 2, bcy = e.y + e.size / 2; ctx.globalAlpha = 0.05 + 0.03 * Math.sin(time * 3); ctx.fillStyle = e.bt === 'atk' ? '#ff5252' : '#7ef0a0'; ctx.beginPath(); ctx.arc(bcx, bcy, BUFF_RANGE, 0, Math.PI * 2); ctx.fill(); ctx.globalAlpha = 0.45 + 0.2 * Math.sin(time * 3); ctx.strokeStyle = e.bt === 'atk' ? '#ff8787' : '#a5f3c4'; ctx.lineWidth = 2; ctx.stroke(); ctx.globalAlpha = 1; }
+  for (const e of enemies) { if (e.t === 'boss') { ctx.fillStyle = '#9d4edd'; ctx.fillRect(e.x, e.y, e.size, e.size); ctx.strokeStyle = e.fire <= 0.3 ? '#e9d5ff' : '#3c096c'; ctx.lineWidth = 5; ctx.strokeRect(e.x + 2.5, e.y + 2.5, e.size - 5, e.size - 5); ctx.fillStyle = 'rgba(0,0,0,.3)'; ctx.fillRect(e.x + e.size * .33, e.y + e.size * .33, e.size * .34, e.size * .34); } else { ctx.fillStyle = e.t === 'g' ? '#3fbf5f' : e.t === 'r' ? '#ff3131' : e.t === 'b' ? '#4da3ff' : e.t === 'o' ? '#1f7a33' : e.t === 's' ? '#ff9f1c' : e.t === 'buf' ? '#f0b429' : '#a855f7'; ctx.fillRect(e.x, e.y, e.size, e.size); if (e.t === 'o') { ctx.fillStyle = '#8affb0'; ctx.fillRect(e.x + e.size * .33, e.y + e.size * .33, e.size * .34, e.size * .34); } if (e.t === 's') { ctx.fillStyle = e.cd <= 0.5 ? '#fff3d6' : '#ffc46b'; ctx.fillRect(e.x + e.size * .33, e.y + e.size * .33, e.size * .34, e.size * .34); } if (e.t === 'buf') { ctx.fillStyle = e.bt === 'atk' ? '#ff5252' : '#7ef0a0'; ctx.fillRect(e.x + e.size * .33, e.y + e.size * .33, e.size * .34, e.size * .34); } } if (e.burnT > 0) { ctx.globalAlpha = 0.30 + 0.25 * Math.abs(Math.sin(time * 12)); ctx.fillStyle = '#ff8c2b'; ctx.fillRect(e.x, e.y, e.size, e.size); ctx.globalAlpha = 1; } if (e.t !== 'buf') { if (e.hpBuffed) { ctx.strokeStyle = 'rgba(126, 240, 160, .9)'; ctx.lineWidth = 2.5; ctx.strokeRect(e.x - 1.5, e.y - 1.5, e.size + 3, e.size + 3); } if (nearBuffer(e, 'atk')) { ctx.strokeStyle = 'rgba(255, 82, 82, .9)'; ctx.lineWidth = 2.5; ctx.strokeRect(e.x - 5, e.y - 5, e.size + 10, e.size + 10); } } }
+  for (const sf of summonFx) { const k = 1 - sf.t / sf.life; ctx.globalAlpha = 1 - k; ctx.strokeStyle = '#ff9f1c'; ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(sf.x, sf.y, 8 + k * 34, 0, Math.PI * 2); ctx.stroke(); ctx.globalAlpha = 1; }
+  for (const tf of teleportFx) { const k = 1 - tf.t / tf.life; ctx.globalAlpha = 1 - k; ctx.strokeStyle = '#c77dff'; ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(tf.x, tf.y, 10 + k * 46, 0, Math.PI * 2); ctx.stroke(); ctx.globalAlpha = 1; }
+  for (const d of drops) { const bob = Math.sin(time * 5 + d.x * 0.05) * 2; ctx.globalAlpha = (d.life <= 3 && ((d.life * 6) | 0) % 2) ? 0.3 : 1; ctx.fillStyle = DROP_COLOR[d.t]; ctx.fillRect(d.x - DROP_SIZE / 2, d.y - DROP_SIZE / 2 + bob, DROP_SIZE, DROP_SIZE); ctx.fillStyle = 'rgba(255,255,255,.35)'; ctx.fillRect(d.x - DROP_SIZE / 2 + 2, d.y - DROP_SIZE / 2 + bob + 2, DROP_SIZE - 4, 3); ctx.globalAlpha = 1; }
+  for (const e of enemies) if (e.t === 'boss' && e.laserPhase > 0) { ctx.save(); ctx.translate(e.x + e.size / 2, e.y + e.size / 2); ctx.rotate(e.laserAng); if (e.laserPhase === 1) { const blink = 0.35 + 0.45 * Math.abs(Math.sin(time * 22)); ctx.globalAlpha = blink; ctx.fillStyle = '#ff2b2b'; ctx.fillRect(0, -2, LASER_LEN, 4); ctx.globalAlpha = blink * 0.3; ctx.fillRect(0, -LASER_W / 2, LASER_LEN, LASER_W); } else { ctx.globalAlpha = 0.85; ctx.fillStyle = '#ff3b3b'; ctx.fillRect(0, -LASER_W / 2, LASER_LEN, LASER_W); ctx.globalAlpha = 0.9; ctx.fillStyle = '#ffe3e3'; ctx.fillRect(0, -LASER_W / 6, LASER_LEN, LASER_W / 3); } ctx.globalAlpha = 1; ctx.restore(); }
+  for (const b of ebullets) { ctx.fillStyle = b.c || '#8fd3ff'; ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, Math.PI * 2); ctx.fill(); }
+  ctx.fillStyle = '#ffd23f'; for (const b of bullets) { ctx.beginPath(); ctx.arc(b.x, b.y, BULLET_R, 0, Math.PI * 2); ctx.fill(); }
+  if (rolling) { for (let k = 3; k >= 1; k--) { ctx.globalAlpha = 0.09 * (4 - k); ctx.fillStyle = '#e5484d'; ctx.fillRect(player.x - rollDX * k * 20, player.y - rollDY * k * 20, SIZE, SIZE); } ctx.globalAlpha = 1; const spin = (1 - rollT / ROLL_TIME) * Math.PI * 2; ctx.save(); ctx.translate(player.x + SIZE / 2, player.y + SIZE / 2); ctx.rotate(spin); ctx.fillStyle = '#e5484d'; ctx.fillRect(-SIZE / 2, -SIZE / 2, SIZE, SIZE); ctx.fillStyle = 'rgba(0,0,0,.28)'; ctx.fillRect(-SIZE / 2 + SIZE * .3, -SIZE / 2 + SIZE * .3, SIZE * .4, SIZE * .4); ctx.restore(); } else { const invTotal = Math.max(inv, shield); ctx.globalAlpha = invTotal > 0 && ((invTotal * 10) | 0) % 2 ? .3 : 1; ctx.fillStyle = '#e5484d'; ctx.fillRect(player.x, player.y, SIZE, SIZE); ctx.globalAlpha = 1; }
+  if (onPoison) { ctx.globalAlpha = 0.28 + 0.12 * Math.sin(time * 10); ctx.fillStyle = '#3ddc6a'; ctx.fillRect(player.x, player.y, SIZE, SIZE); ctx.globalAlpha = 1; }
+  if (shield > 0) { ctx.strokeStyle = '#4da3ff'; ctx.lineWidth = 3; ctx.strokeRect(player.x - 4, player.y - 4, SIZE + 8, SIZE + 8); }
+  if (regenShield > 0) { ctx.strokeStyle = 'rgba(126, 240, 160, .85)'; ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(player.x + SIZE / 2, player.y + SIZE / 2, SIZE * (0.95 + 0.07 * Math.sin(time * 5)), 0, Math.PI * 2); ctx.stroke(); }
+  if (meleeFx) { ctx.globalAlpha = Math.max(0, meleeFx.t / MELEE_FX); ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 10; ctx.lineCap = 'round'; ctx.beginPath(); ctx.arc(player.x + SIZE / 2, player.y + SIZE / 2, MELEE_RANGE, meleeFx.ang - MELEE_ARC / 2, meleeFx.ang + MELEE_ARC / 2); ctx.stroke(); ctx.globalAlpha = 1; }
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; for (const c of critTexts) { const k = Math.max(0, c.t / c.life); const pop = 1 + 0.6 * Math.max(0, (k - 0.7) / 0.3); const ty = c.y - (1 - k) * 26; ctx.globalAlpha = Math.min(1, k * 1.5); ctx.font = 'bold ' + Math.round(19 * pop) + 'px "PingFang SC", "Microsoft YaHei", sans-serif'; ctx.strokeStyle = 'rgba(0,0,0,.65)'; ctx.lineWidth = 3; ctx.strokeText('暴击！', c.x, ty); ctx.fillStyle = '#ffb02e'; ctx.fillText('暴击！', c.x, ty); ctx.globalAlpha = 1; }
+  ctx.font = 'bold 14px Consolas, monospace'; for (const f of floaters) { const k = Math.max(0, f.t / f.life); ctx.globalAlpha = k; ctx.fillStyle = f.color; ctx.fillText(f.str, f.x, f.y - (1 - k) * 28); ctx.globalAlpha = 1; }
+  ctx.restore();
+  if (slowLeft > 0) { ctx.fillStyle = 'rgba(100, 160, 255, .07)'; ctx.fillRect(0, 0, W, H); }
+  const mm = String(Math.floor(time / 60)).padStart(2, '0'); const ss = String(Math.floor(time % 60)).padStart(2, '0'); ctx.textAlign = 'left'; ctx.textBaseline = 'middle'; ctx.font = 'bold 16px Consolas, monospace'; ctx.fillStyle = '#f2f2f5'; ctx.fillText(mm + ':' + ss, 14, 20);
+  ctx.font = '12px Consolas, monospace'; ctx.fillStyle = '#9a9aa5'; ctx.fillText('刷新提速 Lv.' + spawnLevel() + ' · 新怪血量 +' + hpLevel(), 14, 40);
+  const bSec = Math.ceil(Math.max(0, BOSS_EVERY - bossTimer)); ctx.fillText('下只 Boss ' + String(Math.floor(bSec / 60)).padStart(2, '0') + ':' + String(bSec % 60).padStart(2, '0'), 14, 58);
+  ctx.font = '12px Consolas, "PingFang SC", "Microsoft YaHei", sans-serif'; if (rolling) { ctx.fillStyle = '#e5484d'; ctx.fillText('翻滚中 · 无敌', 14, 76); } else if (rollCd > 0) { ctx.fillStyle = '#9a9aa5'; ctx.fillText('翻滚冷却 ' + (Math.ceil(rollCd * 10) / 10).toFixed(1) + 's', 14, 76); } else { ctx.fillStyle = '#7ef0a0'; ctx.fillText('翻滚就绪 [Shift]', 14, 76); }
+  if (hasAbil('regen')) { if (regenShield > 0) { ctx.fillStyle = '#7ef0a0'; ctx.fillText('再生护盾 就绪', 14, 94); } else { ctx.fillStyle = '#9a9aa5'; ctx.fillText('再生护盾 ' + Math.ceil(REGEN_INTERVAL - regenT) + 's', 14, 94); } }
+  if (hasAbil('slow')) { if (slowLeft > 0) { ctx.fillStyle = '#8fd3ff'; ctx.fillText('时间减缓中 ' + slowLeft.toFixed(1) + 's', 14, 112); } else { ctx.fillStyle = '#9a9aa5'; ctx.fillText('时间减缓 ' + Math.ceil(SLOW_INTERVAL - slowT) + 's', 14, 112); } }
+  if (onPoison) { let poiY = 76; if (hasAbil('regen')) poiY += 18; if (hasAbil('slow')) poiY += 18; ctx.fillStyle = '#57f287'; ctx.fillText('中毒中 · 每秒 -' + POISON_DPS, 14, poiY + 18); }
+  
+  const lvW = 64, hbW = 300, xbW = 150, cbW = 132, gap = 12, bh = 18, by = 12; const need = xpNeeded(level); const totalW = lvW + gap + hbW + gap + xbW + gap + cbW; const bx = (W - totalW) / 2; ctx.fillStyle = 'rgba(0,0,0,.55)'; ctx.fillRect(bx - 3, by - 3, totalW + 6, bh + 6); ctx.textAlign = 'center'; ctx.font = 'bold 12px Consolas, monospace';
+  ctx.fillStyle = '#2e2e35'; ctx.fillRect(bx, by, lvW, bh); ctx.fillStyle = '#ffd23f'; ctx.fillText('Lv.' + level, bx + lvW / 2, by + bh / 2 + 1);
+  const hx = bx + lvW + gap; ctx.fillStyle = '#2e2e35'; ctx.fillRect(hx, by, hbW, bh); ctx.fillStyle = '#e5484d'; ctx.fillRect(hx, by, hbW * hp / MAX_HP, bh); ctx.fillStyle = '#f2f2f5'; ctx.fillText(Math.ceil(hp) + ' / ' + MAX_HP, hx + hbW / 2, by + bh / 2 + 1);
+  const xx = hx + hbW + gap; ctx.fillStyle = '#2e2e35'; ctx.fillRect(xx, by, xbW, bh); ctx.fillStyle = '#ffd23f'; ctx.fillRect(xx, by, xbW * Math.min(1, xp / need), bh); ctx.fillStyle = '#f2f2f5'; ctx.fillText(xp + ' / ' + need, xx + xbW / 2, by + bh / 2 + 1);
+  const cbx = xx + xbW + gap; ctx.fillStyle = '#2e2e35'; ctx.fillRect(cbx, by, cbW, bh); ctx.fillStyle = '#ffb02e'; ctx.font = 'bold 11px Consolas, "PingFang SC", "Microsoft YaHei", sans-serif'; ctx.fillText('暴击 ' + CRIT_RATE + '% / ' + CRIT_DMG + '%', cbx + cbW / 2, by + bh / 2 + 1);
+  ctx.font = '11px Consolas, "PingFang SC", "Microsoft YaHei", sans-serif'; ctx.fillStyle = '#c77dff'; let abilText = '核心能力 ' + ownedAbilities.length + '/' + ABIL_MAX; if (ownedAbilities.length > 0) abilText += '：' + ownedAbilities.map(k => ABIL_LABEL[k]).join(' · '); if (ownedAbilities.length < ABIL_MAX) { let nextLv = 0; for (let i = 0; i < ABIL_LEVELS.length; i++) { if (ABIL_LEVELS[i] > level) { nextLv = ABIL_LEVELS[i]; break; } } if (nextLv) abilText += ' · 下一选择 Lv.' + nextLv; } else { abilText += ' · 已选满'; } ctx.fillText(abilText, W / 2, by + bh + 14);
+  let bossBarN = 0; for (const e of enemies) if (e.t === 'boss') { const bbw = 360, bbh = 13, bby = 58 + bossBarN * 48; const bbx = (W - bbw) / 2; ctx.fillStyle = 'rgba(0,0,0,.55)'; ctx.fillRect(bbx - 3, bby - 3, bbw + 6, bbh + 6); ctx.fillStyle = '#2e2e35'; ctx.fillRect(bbx, bby, bbw, bbh); ctx.fillStyle = '#9d4edd'; ctx.fillRect(bbx, bby, bbw * Math.max(0, e.hp) / e.maxHp, bbh); ctx.fillStyle = '#f2f2f5'; ctx.font = 'bold 11px Consolas, monospace'; ctx.fillText('BOSS  ' + Math.max(0, Math.ceil(e.hp)) + ' / ' + Math.ceil(e.maxHp), W / 2, bby + bbh / 2 + 1); ctx.fillStyle = '#c9a7ff'; ctx.font = 'bold 11px Consolas, "PingFang SC", "Microsoft YaHei", sans-serif'; ctx.fillText('机制：' + e.mechs.map(k => BOSS_MECH_LABEL[k]).join(' · '), W / 2, bby + bbh + 12); bossBarN++; }
+  if (bossAlert > 0) { ctx.globalAlpha = 0.55 + 0.45 * Math.abs(Math.sin(bossAlert * 8)); ctx.fillStyle = '#c77dff'; ctx.font = 'bold 26px "PingFang SC", "Microsoft YaHei", sans-serif'; ctx.fillText('BOSS 出现！', W / 2, 110); ctx.globalAlpha = 1; }
+  if (paused) { ctx.fillStyle = 'rgba(0, 0, 0, .55)'; ctx.fillRect(0, 0, W, H); ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillStyle = '#f2f2f5'; ctx.font = 'bold 56px "PingFang SC", "Microsoft YaHei", sans-serif'; ctx.fillText('已 暂 停', W / 2, H / 2 - 22); ctx.globalAlpha = 0.6 + 0.35 * Math.sin(performance.now() / 350); ctx.fillStyle = '#c9a7ff'; ctx.font = '16px "PingFang SC", "Microsoft YaHei", sans-serif'; ctx.fillText('按 ESC 继续游戏', W / 2, H / 2 + 32); ctx.globalAlpha = 1; }
+  
+  canvas.style.cursor = 'default'; if (levelUp) { ctx.fillStyle = 'rgba(0, 0, 0, .6)'; ctx.fillRect(0, 0, W, H); ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillStyle = '#ffd23f'; ctx.font = 'bold 34px "PingFang SC", "Microsoft YaHei", sans-serif'; ctx.fillText('升 级 ！', W / 2, H / 2 - 150); ctx.fillStyle = '#9a9aa5'; ctx.font = '15px "PingFang SC", "Microsoft YaHei", sans-serif'; ctx.fillText('恭喜升至 Lv.' + level + ' · 选择一项强化', W / 2, H / 2 - 120); btnRects = []; let btnY = H / 2 - 85; for (let i = 0; i < currentUpgrades.length; i++) { const u = currentUpgrades[i]; const x = W / 2 - BTN_W / 2; const hov = mouse.x >= x && mouse.x <= x + BTN_W && mouse.y >= btnY && mouse.y <= btnY + BTN_H; if (hov) canvas.style.cursor = 'pointer'; ctx.fillStyle = hov ? '#ffffff' : '#e9d5ff'; ctx.fillRect(x, btnY, BTN_W, BTN_H); ctx.strokeStyle = hov ? '#ffd23f' : '#57575f'; ctx.lineWidth = 2; ctx.strokeRect(x, btnY, BTN_W, BTN_H); ctx.fillStyle = '#f2f2f5'; ctx.font = 'bold 19px "PingFang SC", "Microsoft YaHei", sans-serif'; ctx.fillText('ABC'[i] + '. ' + u.label, W / 2, btnY + 24); ctx.fillStyle = '#9a9aa5'; ctx.font = '13px "PingFang SC", "Microsoft YaHei", sans-serif'; ctx.fillText(typeof u.tip === 'function' ? u.tip() : u.tip, W / 2, btnY + 45); btnRects.push({ x, y: btnY, w: BTN_W, h: BTN_H, apply: u.apply }); btnY += BTN_H + BTN_GAP; } }
+  if (abilityUp) { ctx.fillStyle = 'rgba(18, 8, 34, .72)'; ctx.fillRect(0, 0, W, H); ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillStyle = '#c77dff'; ctx.font = 'bold 34px "PingFang SC", "Microsoft YaHei", sans-serif'; ctx.fillText('核 心 能 力', W / 2, H / 2 - 150); ctx.fillStyle = '#9a9aa5'; ctx.font = '15px "PingFang SC", "Microsoft YaHei", sans-serif'; ctx.fillText('Lv.' + abilityMilestone + ' 里程碑达成 · 选择一项核心能力，本局永久生效', W / 2, H / 2 - 120); abilityBtnRects = []; let abY = H / 2 - 85; for (let i = 0; i < currentAbilities.length; i++) { const a = currentAbilities[i]; const x = W / 2 - BTN_W / 2; const hov = mouse.x >= x && mouse.x <= x + BTN_W && mouse.y >= abY && mouse.y <= abY + BTN_H; if (hov) canvas.style.cursor = 'pointer'; ctx.fillStyle = hov ? '#3b2f4a' : '#2b2733'; ctx.fillRect(x, abY, BTN_W, BTN_H); ctx.strokeStyle = hov ? '#c77dff' : '#5a4d6b'; ctx.lineWidth = 2; ctx.strokeRect(x, abY, BTN_W, BTN_H); ctx.fillStyle = '#f2f2f5'; ctx.font = 'bold 19px "PingFang SC", "Microsoft YaHei", sans-serif'; ctx.fillText('ABC'[i] + '. ' + a.label, W / 2, abY + 24); ctx.fillStyle = '#9a9aa5'; ctx.font = '13px "PingFang SC", "Microsoft YaHei", sans-serif'; ctx.fillText(a.tip, W / 2, abY + 45); abilityBtnRects.push({ x, y: abY, w: BTN_W, h: BTN_H, apply: a.apply }); abY += BTN_H + BTN_GAP; } ctx.fillStyle = '#6f6680'; ctx.font = '12px "PingFang SC", "Microsoft YaHei", sans-serif'; ctx.fillText('仅 Lv.5 / Lv.30 / Lv.50 触发 · 每局最多 ' + ABIL_MAX + ' 项 · 已获得的能力不会重复出现', W / 2, abY - BTN_GAP + 16); }
+  if (gameOver) { ctx.fillStyle = 'rgba(0, 0, 0, .55)'; ctx.fillRect(0, 0, W, H); ctx.textAlign = 'center'; ctx.fillStyle = '#f2f2f5'; ctx.font = 'bold 56px "PingFang SC", "Microsoft YaHei", sans-serif'; ctx.fillText('游戏结束', W / 2, H / 2 - 16); ctx.fillStyle = '#9a9aa5'; ctx.font = '15px "PingFang SC", "Microsoft YaHei", sans-serif'; ctx.fillText('最终等级 Lv.' + level + ' · 存活 ' + mm + ':' + ss, W / 2, H / 2 + 26); ctx.fillText('暴击 ' + CRIT_RATE + '% / ' + CRIT_DMG + '%', W / 2, H / 2 + 48); if (ownedAbilities.length > 0) ctx.fillText('核心能力 ' + ownedAbilities.length + '/' + ABIL_MAX + '：' + ownedAbilities.map(k => ABIL_LABEL[k]).join(' · '), W / 2, H / 2 + 70); ctx.fillText('按 R 重新开始', W / 2, H / 2 + 98); }
+  
+  // ---- ★ 移动端 UI 绘制（双摇杆）----
+  if (isMobile && !inMenu) {
+    ctx.beginPath(); ctx.arc(uiLeft.x, uiLeft.y, uiLeft.r, 0, Math.PI * 2); ctx.fillStyle = 'rgba(255,255,255,0.1)'; ctx.fill(); ctx.strokeStyle = 'rgba(255,255,255,0.3)'; ctx.lineWidth = 2; ctx.stroke(); ctx.beginPath(); ctx.arc(uiLeft.x + (moveStick.dx * uiLeft.r), uiLeft.y + (moveStick.dy * uiLeft.r), uiLeft.r * 0.4, 0, Math.PI * 2); ctx.fillStyle = 'rgba(255,255,255,0.4)'; ctx.fill();
+    ctx.beginPath(); ctx.arc(uiRight.x, uiRight.y, uiRight.r, 0, Math.PI * 2); ctx.fillStyle = 'rgba(255, 210, 63, 0.1)'; ctx.fill(); ctx.strokeStyle = 'rgba(255, 210, 63, 0.3)'; ctx.lineWidth = 2; ctx.stroke(); ctx.beginPath(); ctx.arc(uiRight.x + (aimStick.dx * uiRight.r), uiRight.y + (aimStick.dy * uiRight.r), uiRight.r * 0.4, 0, Math.PI * 2); ctx.fillStyle = 'rgba(255, 210, 63, 0.5)'; ctx.fill();
+    function drawBtn(btn, text, color) { ctx.beginPath(); ctx.arc(btn.x, btn.y, btn.r, 0, Math.PI * 2); ctx.fillStyle = color; ctx.fill(); ctx.fillStyle = '#fff'; ctx.font = 'bold 16px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(text, btn.x, btn.y); }
+    drawBtn(uiRight2, '斩', 'rgba(255, 255, 255, 0.5)'); drawBtn(uiRight3, '滚', 'rgba(229, 72, 77, 0.6)');
+  }
+
+  requestAnimationFrame(loop);
+} // ★ 这里是 loop 函数的绝对终点
+
+// ---- ★ 移动端触控逻辑（双摇杆）----
+if (isMobile) {
+  function updateMobileUI() { uiLeft.x = 100; uiLeft.y = H - 100; uiRight.x = W - 100; uiRight.y = H - 100; uiRight2.x = W - 200; uiRight2.y = H - 60; uiRight3.x = W - 60; uiRight3.y = H - 200; }
+  updateMobileUI(); window.addEventListener('resize', updateMobileUI);
+
+  document.addEventListener('touchstart', e => {
+    e.preventDefault();
+    for (let t of e.changedTouches) {
+      const tx = t.clientX, ty = t.clientY;
+      const isPortrait = window.innerHeight > window.innerWidth;
+      let cx = tx, cy = ty;
+      if (isPortrait) { cx = ty; cy = window.innerWidth - tx; }
+
+      if (inMenu || levelUp || abilityUp) {
+        if (inMenu && menuBtnRect && cx >= menuBtnRect.x && cx <= menuBtnRect.x + menuBtnRect.w && cy >= menuBtnRect.y && cy <= menuBtnRect.y + menuBtnRect.h) { inMenu = false; paused = false; mouseDown = false; } 
+        else if (levelUp) { for (const b of btnRects) { if (cx >= b.x && cx <= b.x + b.w && cy >= b.y && cy <= b.y + b.h) { b.apply(); levelUp = false; checkLevelUp(); maybeShowAbility(); break; } } } 
+        else if (abilityUp) { for (const b of abilityBtnRects) { if (cx >= b.x && cx <= b.x + b.w && cy >= b.y && cy <= b.y + b.h) { b.apply(); abilityUp = false; checkLevelUp(); maybeShowAbility(); break; } } }
+        continue;
+      }
+      if (cx < W / 2) { if (!moveStick.active) { moveStick.active = true; moveStick.id = t.identifier; moveStick.startX = cx; moveStick.startY = cy; } } 
+      else {
+        if (Math.hypot(cx - uiRight2.x, cy - uiRight2.y) < uiRight2.r) { meleeAttack(); } 
+        else if (Math.hypot(cx - uiRight3.x, cy - uiRight3.y) < uiRight3.r) { tryRoll(); } 
+        else if (!aimStick.active) { aimStick.active = true; aimStick.id = t.identifier; aimStick.startX = cx; aimStick.startY = cy; }
+      }
+    }
+  }, { passive: false });
+
+  document.addEventListener('touchmove', e => {
+    e.preventDefault();
+    for (let t of e.changedTouches) {
+      const isPortrait = window.innerHeight > window.innerWidth;
+      let mcx = t.clientX, mcy = t.clientY;
+      if (isPortrait) { mcx = t.clientY; mcy = window.innerWidth - t.clientX; }
+
+      if (moveStick.active && t.identifier === moveStick.id) { const dx = mcx - moveStick.startX; const dy = mcy - moveStick.startY; const dist = Math.hypot(dx, dy); const maxR = 50; const angle = Math.atan2(dy, dx); moveStick.dx = Math.cos(angle) * Math.min(dist, maxR) / maxR; moveStick.dy = Math.sin(angle) * Math.min(dist, maxR) / maxR; if (dist < 10) { moveStick.dx = 0; moveStick.dy = 0; } }
+      if (aimStick.active && t.identifier === aimStick.id) { const dx = mcx - aimStick.startX; const dy = mcy - aimStick.startY; const dist = Math.hypot(dx, dy); const maxR = 50; const angle = Math.atan2(dy, dx); aimStick.dx = Math.cos(angle) * Math.min(dist, maxR) / maxR; aimStick.dy = Math.sin(angle) * Math.min(dist, maxR) / maxR; }
+    }
+  }, { passive: false });
+
+  document.addEventListener('touchend', e => {
+    for (let t of e.changedTouches) {
+      if (moveStick.active && t.identifier === moveStick.id) { moveStick.active = false; moveStick.dx = 0; moveStick.dy = 0; }
+      if (aimStick.active && t.identifier === aimStick.id) { aimStick.active = false; aimStick.dx = 0; aimStick.dy = 0; }
+    }
+  });
+
+  setInterval(() => { if (aimStick.active && Math.hypot(aimStick.dx, aimStick.dy) > 0.2) { mouseDown = true; tryShoot(); setTimeout(() => { mouseDown = false; }, 50); } }, 100);
+}
+
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
